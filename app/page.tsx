@@ -1,53 +1,146 @@
-// This directive tells Next.js that this component runs on the client-side
-// It's needed because we're using browser-specific features like 3D graphics and WebXR
+// Runs on the client: 3D graphics, WebXR and Web Audio are browser-only.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
-import { OrbitControls } from '@react-three/drei';
 import { XR, createXRStore } from '@react-three/xr';
 
-import { Scene } from './components/Scene';
-import { LocationUI } from './components/LocationUI';
-import { LOCATIONS } from './components/locations';
+import { Scene, type LayerInfo } from './components/Scene';
+import { SeismicAudio } from './components/seismic-audio';
 
-// Create an XR store that manages the WebXR session state
+// Manages the WebXR session state, and renders its own "Enter XR" button.
 const store = createXRStore();
 
 export default function Home() {
-  // Which room is currently showing
-  const [activeId, setActiveId] = useState(LOCATIONS[0].id);
-  const active = LOCATIONS.find((l) => l.id === activeId) ?? LOCATIONS[0];
+  // Which phase you're standing in — Scene reports this as you move
+  const [at, setAt] = useState<LayerInfo>(null);
+  const [onRing, setOnRing] = useState(false);   // standing on a door, F to drop
+  const [audible, setAudible] = useState(false);
+  const audio = useRef<SeismicAudio | null>(null);
 
-  // Left / right arrow keys cycle through rooms
+  if (!audio.current && typeof window !== 'undefined') audio.current = new SeismicAudio();
+
+  // Browsers refuse to make a sound until the page has been interacted with,
+  // so the audio context is created on the first click or key, not on mount.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      const i = LOCATIONS.findIndex((l) => l.id === activeId);
-      const step = e.key === 'ArrowRight' ? 1 : -1;
-      setActiveId(LOCATIONS[(i + step + LOCATIONS.length) % LOCATIONS.length].id);
+    const wake = () => {
+      audio.current?.start();
+      setAudible(true);
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', wake);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activeId]);
+    window.addEventListener('pointerdown', wake);
+    window.addEventListener('keydown', wake);
+    return () => {
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', wake);
+      audio.current?.stop();
+    };
+  }, []);
+
+  // the layer you're in IS the sound: same object, same numbers
+  useEffect(() => { audio.current?.goTo(at); }, [at]);
 
   return (
-    <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
+    <div style={{ position: 'relative', width: '100vw', height: '100vh', background: '#000' }}>
       {/*
-        shadows: turns on shadow rendering
-        flat: turns off tone mapping so colors stay true
+        flat: no tone mapping, so the strata keep their true colours
+        far:  the stack is ~280 units deep at full zoom-out
+        No OrbitControls — Scene drives the camera itself, and a default
+        control would overwrite it every frame.
       */}
-      <Canvas shadows flat camera={{ position: active.camera, fov: 60 }}>
+      <Canvas flat camera={{ position: [140, 40, 140], fov: 60, near: 0.1, far: 2000 }}>
         <XR store={store}>
-          <Scene location={active} locations={LOCATIONS} onSelect={setActiveId} />
-
-          {/* Desktop navigation. makeDefault lets the scene move it between rooms. */}
-          <OrbitControls makeDefault maxDistance={8} maxPolarAngle={Math.PI / 2 - 0.05} />
+          <Scene onLayer={setAt} onReady={setOnRing} />
         </XR>
       </Canvas>
 
-      {/* Room menu and info card on top of the 3D view */}
-      <LocationUI locations={LOCATIONS} active={active} onSelect={setActiveId} />
+      <div style={ui.panel}>
+        {at ? (
+          <>
+            <div style={ui.phase}>{at.phase}</div>
+            <div style={ui.route}>{at.route}</div>
+            <div style={ui.meta}>
+              <span style={ui.strong}>{at.depth}</span>
+              <span style={ui.rule} />
+              <span>{at.index} / {at.count}</span>
+            </div>
+            <div style={ui.note}>{at.note}</div>
+
+            {/* the same numbers the audio is synthesised from */}
+            <div style={ui.readout}>
+              <Row label="Vp" value={`${at.vp.toFixed(2)} km/s`} />
+              <Row label="Vs" value={at.vs > 0 ? `${at.vs.toFixed(2)} km/s` : '0 — no shear'} dim={at.vs === 0} />
+              <Row label="Qμ" value={String(at.q)} />
+            </div>
+          </>
+        ) : (
+          <>
+            <div style={ui.phase}>Outside</div>
+            <div style={ui.route}>Six routes, six destinations</div>
+            <div style={ui.note}>Press E to go in</div>
+          </>
+        )}
+      </div>
+
+      {/* only shown when you're actually standing on a ring */}
+      {onRing && <div style={ui.prompt}>Press F to descend</div>}
+
+      <div style={ui.hint}>
+        E — step inside · WASD — walk · F — descend · drag — look · scroll — zoom · esc — back out
+        {!audible && ' · click anywhere for sound'}
+      </div>
     </div>
   );
 }
+
+function Row({ label, value, dim }: { label: string; value: string; dim?: boolean }) {
+  return (
+    <div style={{ display: 'flex', gap: 10 }}>
+      <span style={{ width: 28, color: '#5E574F' }}>{label}</span>
+      <span style={{ color: dim ? '#E0699A' : '#9A9185' }}>{value}</span>
+    </div>
+  );
+}
+
+const mono = {
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  letterSpacing: '1.6px',
+  textTransform: 'uppercase' as const,
+};
+
+const ui = {
+  panel: {
+    position: 'absolute' as const, left: 24, top: 22,
+    pointerEvents: 'none' as const, maxWidth: 320,
+  },
+  phase: {
+    ...mono, fontSize: 30, letterSpacing: '2px', lineHeight: 1,
+    color: '#F2EDE4', fontWeight: 700,
+  },
+  route: { ...mono, fontSize: 11, lineHeight: 1.5, marginTop: 10, color: '#E0699A' },
+  meta: {
+    ...mono, fontSize: 10, lineHeight: 1.5, marginTop: 14,
+    color: '#8A8178', display: 'flex', alignItems: 'center', gap: 10,
+  },
+  strong: { color: '#C9C0B2' },
+  rule: { flex: '0 0 24px', height: 1, background: '#3A352F' },
+  note: {
+    fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 15,
+    fontStyle: 'italic' as const, lineHeight: 1.4, marginTop: 16, color: '#A79C8E',
+  },
+  readout: {
+    ...mono, fontSize: 10, lineHeight: 1.9, marginTop: 20,
+    paddingTop: 14, borderTop: '1px solid #2B2724',
+  },
+  hint: {
+    ...mono, position: 'absolute' as const, left: 24, bottom: 20,
+    fontSize: 10, color: '#6A635B', pointerEvents: 'none' as const,
+  },
+  prompt: {
+    ...mono, position: 'absolute' as const, left: '50%', bottom: 76,
+    transform: 'translateX(-50%)', fontSize: 11, color: '#1A1512',
+    background: '#E0699A', padding: '9px 16px', borderRadius: 2,
+    pointerEvents: 'none' as const, whiteSpace: 'nowrap' as const,
+  },
+};
