@@ -19,12 +19,27 @@ export default function Home() {
   const [vr, setVr] = useState<'idle' | 'in' | 'unsupported'>('idle');
   const audio = useRef<SeismicAudio | null>(null);
 
+  // Ask up front whether this device can do VR at all, so the button tells the
+  // truth before it is pressed rather than after.
+  useEffect(() => {
+    const xr = (navigator as Navigator & { xr?: { isSessionSupported(m: string): Promise<boolean> } }).xr;
+    if (!xr) { setVr('unsupported'); return; }
+    xr.isSessionSupported('immersive-vr')
+      .then((ok) => { if (!ok) setVr('unsupported'); })
+      .catch(() => setVr('unsupported'));
+  }, []);
+
   // createXRStore() does NOT render a button of its own — you call enterVR()
-  // yourself. It resolves with undefined when the device cannot do VR, which
-  // is what happens on a laptop, so say so rather than appearing to do nothing.
+  // yourself. On a machine with no headset it REJECTS ("the specified session
+  // configuration is not supported"), it does not resolve with undefined, so
+  // without the catch the click does nothing at all and looks broken.
   const enterVR = async () => {
-    const session = await store.enterVR();
-    setVr(session ? 'in' : 'unsupported');
+    try {
+      const session = await store.enterVR();
+      setVr(session ? 'in' : 'unsupported');
+    } catch {
+      setVr('unsupported');
+    }
   };
 
   if (!audio.current && typeof window !== 'undefined') audio.current = new SeismicAudio();
