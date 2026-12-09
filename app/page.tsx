@@ -16,7 +16,16 @@ export default function Home() {
   const [at, setAt] = useState<LayerInfo>(null);
   const [onRing, setOnRing] = useState(false);   // standing on a door, F to drop
   const [audible, setAudible] = useState(false);
+  const [vr, setVr] = useState<'idle' | 'in' | 'unsupported'>('idle');
   const audio = useRef<SeismicAudio | null>(null);
+
+  // createXRStore() does NOT render a button of its own — you call enterVR()
+  // yourself. It resolves with undefined when the device cannot do VR, which
+  // is what happens on a laptop, so say so rather than appearing to do nothing.
+  const enterVR = async () => {
+    const session = await store.enterVR();
+    setVr(session ? 'in' : 'unsupported');
+  };
 
   if (!audio.current && typeof window !== 'undefined') audio.current = new SeismicAudio();
 
@@ -54,6 +63,10 @@ export default function Home() {
           <Scene onLayer={setAt} onReady={setOnRing} />
         </XR>
       </Canvas>
+
+      <button onClick={enterVR} disabled={vr === 'unsupported'} style={ui.vr}>
+        {vr === 'unsupported' ? 'No headset here' : vr === 'in' ? 'In VR' : 'Enter VR'}
+      </button>
 
       <div style={ui.panel}>
         {at ? (
@@ -136,6 +149,11 @@ const ui = {
   hint: {
     ...mono, position: 'absolute' as const, left: 24, bottom: 20,
     fontSize: 10, color: '#6A635B', pointerEvents: 'none' as const,
+  },
+  vr: {
+    ...mono, position: 'absolute' as const, right: 24, top: 22, zIndex: 10,
+    fontSize: 11, fontWeight: 700, color: '#1A1512', background: '#E0699A',
+    border: 0, padding: '11px 18px', borderRadius: 2, cursor: 'pointer',
   },
   prompt: {
     ...mono, position: 'absolute' as const, left: '50%', bottom: 76,
